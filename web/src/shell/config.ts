@@ -85,7 +85,7 @@ export const buildConfig = (lang: string, customKeymap: any) => {
         },
         editor: {
             cursorSurroundingLines: 0, fontSize: 16, fontSizeScrollZoom: false, fontFamilies: [], codeFontFamilies: [], fontFamily: "",
-            codeSyntaxHighlightLineNum: false, codeTabSpaces: 0, codeLineWrap: false, codeLigatures: false, displayBookmarkIcon: true,
+            codeSyntaxHighlightLineNum: false, codeTabSpaces: 0, codeLineWrap: true, codeLigatures: false, displayBookmarkIcon: true,
             displayNetImgMark: true, displayImgName: false, displayImgTitleAbove: false, displayImgAlt: false, pageScrollButtons: false,
             backlinkHideReference: false, databaseShowIcon: true, databaseShowRelationIcon: true, databaseAttrShow: false, databaseAttrClickMode: 0,
             databaseAttrViewMode: 0, databaseAttrHideEmpty: false, databaseAttrUseTabs: true, databaseAttrLayout: 1,

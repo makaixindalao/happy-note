@@ -1,0 +1,6 @@
+.tools/
+dist/
+node_modules/
+*.exe
+web/dist-meta.json
+release/

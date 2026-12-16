@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Happy Note</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="/app.css">
+</head>
+<body class="fn__flex">
+<aside id="side">
+    <div class="side-bar">
+        <button id="b-search" title="搜索 (Ctrl+P)"><svg><use xlink:href="#iconSearch"></use></svg></button>
+        <button id="b-new" title="新建文档"><svg><use xlink:href="#iconAdd"></use></svg></button>
+        <button id="b-box" title="新建笔记本"><svg><use xlink:href="#iconFilesRoot"></use></svg></button>
+        <button id="b-locate" title="在文档树中定位当前文档"><svg><use xlink:href="#iconFocus"></use></svg></button>
+        <span class="fn__flex-1"></span>
+        <button id="b-sync" title="同步 (F9)"><svg><use xlink:href="#iconCloudOff"></use></svg></button>
+        <button id="b-settings" title="设置 (Alt+P)"><svg><use xlink:href="#iconSettings"></use></svg></button>
+    </div>
+    <div id="tree"></div>
+</aside>
+<div id="split"></div>
+<main>
+    <div class="top-bar">
+        <div id="tabs"></div>
+        <button id="b-info" title="大纲和反向链接"><svg><use xlink:href="#iconAlignCenter"></use></svg></button>
+    </div>
+    <div class="fn__flex main-area">
+        <div id="docs"><div id="empty">打开左侧的文档，或按 Ctrl+P 搜索</div></div>
+        <aside id="info">
+            <h4>大纲</h4>
+            <ul id="outline"></ul>
+            <h4>反向链接</h4>
+            <ul id="backlinks"></ul>
+        </aside>
+    </div>
+</main>
+<div id="commonMenu" class="b3-menu fn__none">
+    <div class="b3-menu__title fn__none"><svg class="b3-menu__icon"><use xlink:href="#iconLeft"></use></svg><span class="b3-menu__label"></span></div>
+    <div class="b3-menu__items"></div>
+</div>
+<div id="message" class="b3-snackbars"></div>
+<div id="tooltip" class="tooltip fn__none"></div>
+<!-- HTML blocks, and the sanitizer the editor uses everywhere. -->
+<script src="/stage/protyle/js/protyle-html.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

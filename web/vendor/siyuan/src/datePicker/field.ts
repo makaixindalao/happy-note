@@ -1,0 +1,797 @@
+import {addDays, addMonths, candidateForDay, dateToDays, daysInMonth, daysToDate, formatDate, ICivilDate,
+    IDateConstraints, localToday, normalizeTimeDraft, parseDate, validateDateValue, weekday} from "./model";
+import {createYearInputController} from "./yearInput";
+
+const compactTimeDrafts = new WeakMap<HTMLInputElement, {draft: string; value: string}>();
+const segmentDrafts = new WeakMap<HTMLInputElement, {display: string; draft: string}>();
+const segmentFocus = new WeakMap<HTMLInputElement, (last: boolean) => void>();
+
+const currentSegmentDraft = (input: HTMLInputElement) => {
+    const state = segmentDrafts.get(input);
+    return state?.display === input.value ? state : undefined;
+};
+
+export const getDateInputDraft = (input: HTMLInputElement) => currentSegmentDraft(input)?.draft ?? input.value;
+
+export const setDateInputDraft = (input: HTMLInputElement, value: string) => {
+    segmentDrafts.delete(input);
+    compactTimeDrafts.delete(input);
+    input.value = value;
+};
+
+export const getTimeInputValue = (input: HTMLInputElement) => {
+    const compact = compactTimeDrafts.get(input);
+    const draft = getDateInputDraft(input);
+    return compact?.draft === draft ? compact.value : normalizeTimeDraft(draft);
+};
+
+export const commitTimeInput = (input: HTMLInputElement) => {
+    const value = getTimeInputValue(input);
+    if (value !== getDateInputDraft(input)) { setDateInputDraft(input, value); }
+};
+
+export const bindDateSegments = (input: HTMLInputElement, time: boolean, adjacentInput?: () => HTMLInputElement) => {
+    const originalInputMode = input.getAttribute("inputmode");
+    input.inputMode = "numeric";
+    let editing: {value: string; index: number; start: number; end: number; mode: "selected" | "replace" | "append" | "finished"; digits?: string};
+    let composing = false;
+    let compositionDateParts: string[];
+    let pointerFocus = false;
+
+    const labels = time ? ["HH", "mm"] : ["YYYY", "MM", "DD"];
+    const format = (parts: string[]) => parts.map((part, i) => part ? part.padStart(labels[i].length, "0") : labels[i]);
+    const read = () => {
+        const state = currentSegmentDraft(input);
+        const match = (time ? /^(\d{0,2})(?::(\d{0,2})(:.*)?)?$/ : /^(\d{0,6})(?:-(\d{0,2})(?:-(\d{0,2}))?)?$/).exec(state?.draft ?? input.value);
+        if (!match) { return; }
+        const [first = "", second = "", third = ""] = match.slice(1);
+        const parts = time ? [first, second] : [first, second, third];
+        const shown = state ? format(parts) : parts;
+        const starts = shown.map((_, i) => shown.slice(0, i).join("").length + i);
+        const max = time ? [23, 59] : [9999, 12, 31];
+        const separator = time ? ":" : "-";
+        const suffix = time ? third : "";
+        return {parts, shown, starts, max, separator, suffix};
+    };
+    const hasSelection = () => editing?.value === input.value && editing.start === input.selectionStart && editing.end === input.selectionEnd;
+    const partAtCursor = (starts: number[]) => hasSelection() ? editing.index :
+        starts.filter(start => start <= input.selectionStart).length - 1;
+    const select = (parts: string[], index: number, mode: typeof editing.mode, digits?: string) => {
+        const shown = currentSegmentDraft(input) ? format(parts) : parts;
+        const start = Math.min(input.value.length, shown.slice(0, index).join("").length + index);
+        const end = Math.min(input.value.length, start + shown[index].length);
+        input.setSelectionRange(start, end);
+        editing = {value: input.value, index, start: input.selectionStart, end: input.selectionEnd, mode, digits};
+    };
+    const focusPart = (last: boolean) => {
+        const draft = read();
+        if (draft && !input.readOnly && !input.matches(":disabled")) {
+            select(draft.parts, last ? draft.parts.length - 1 : 0, "selected");
+        }
+    };
+    segmentFocus.set(input, focusPart);
+    const focusAdjacent = (forwards: boolean) => {
+        if (forwards === time) { return false; }
+        const adjacent = adjacentInput?.();
+        if (!adjacent?.isConnected || adjacent.readOnly || adjacent.matches(":disabled")) { return false; }
+        adjacent.focus({preventScroll: true});
+        if (adjacent.ownerDocument.activeElement !== adjacent) { return false; }
+        segmentFocus.get(adjacent)?.(!forwards);
+        return true;
+    };
+    const emit = (data?: string, inputType = "insertText") => {
+        const view = input.ownerDocument.defaultView;
+        input.dispatchEvent(new view.InputEvent("input", {bubbles: true, inputType, data}));
+    };
+    const write = (parts: string[], index: number, separator: string, suffix: string) => {
+        if (!parts.some(Boolean) && !suffix) { setDateInputDraft(input, ""); return; }
+        const finalPart = parts.reduce((end, part, i) => part ? Math.max(end, i) : end, index);
+        const draft = parts.slice(0, finalPart + 1).join(separator) + suffix;
+        const display = format(parts).join(separator) + suffix;
+        input.value = display;
+        segmentDrafts.set(input, {display, draft});
+    };
+    const editDigit = (digit: string) => {
+        if (composing || input.type !== "text" || input.readOnly || input.matches(":disabled")) { return false; }
+        const draft = read();
+        if (!draft) { return false; }
+        const {parts, shown, starts, max, separator} = draft;
+        let suffix = draft.suffix;
+        const stable = hasSelection();
+        const replaceAll = !stable && input.selectionStart === 0 && input.selectionEnd === input.value.length;
+        const index = stable ? editing.index : replaceAll ? 0 : partAtCursor(starts);
+        if (replaceAll) { parts.fill(""); suffix = ""; }
+        else if (!stable && input.selectionEnd !== input.selectionStart &&
+            (input.selectionStart !== starts[index] || input.selectionEnd !== starts[index] + shown[index].length)) { return false; }
+        else if (input.selectionStart > starts[index] + shown[index].length) { return false; }
+
+        compactTimeDrafts.delete(input);
+        const width = index === 0 && !time ? Math.max(4, parts[0].length) : 2;
+        const last = index === parts.length - 1;
+        const adjacent = adjacentInput?.();
+        const terminal = last && (time || !adjacent?.isConnected || adjacent.readOnly || adjacent.matches(":disabled"));
+        const selected = stable ? editing.mode === "selected" || editing.mode === "finished" :
+            !replaceAll && input.selectionStart === starts[index] && input.selectionEnd === starts[index] + shown[index].length;
+        if (terminal && selected && parts[index].length === width) {
+            const shifted = (parts[index] + digit).slice(-width);
+            if (Number(shifted) > max[index]) { return true; }
+            parts[index] = shifted;
+            if (!time && !parseDate(parts.join(separator))) { return true; }
+            write(parts, index, separator, suffix);
+            select(parts, index, "finished");
+            emit(digit);
+            return true;
+        }
+
+        const startingTime = index === 0 && (!stable || editing.mode !== "append");
+        const previousDigits = startingTime ? "" : stable ? editing.digits : undefined;
+        const digits = time && !suffix && previousDigits !== undefined ? previousDigits + digit : undefined;
+        const value = (stable && editing.mode === "append" ? parts[index] : "") + digit;
+        const padSingleDigit = !time || index === 0 || digits === undefined;
+        const complete = value.length >= width || width === 2 && padSingleDigit && Number(value) * 10 > max[index];
+        parts[index] = complete ? value.padStart(width, "0") : value;
+        const target = complete && !last ? index + 1 : index;
+        write(parts, target, separator, suffix);
+        select(parts, target, !complete ? "append" : last ? "finished" : "replace", digits);
+        if (!complete && digits?.length === 3) {
+            const compact = normalizeTimeDraft(digits);
+            if (compact !== digits) { compactTimeDrafts.set(input, {draft: getDateInputDraft(input), value: compact}); }
+        }
+        emit(digit);
+        if (complete && last && !time && parseDate(getDateInputDraft(input))) { focusAdjacent(true); }
+        return true;
+    };
+    const clearPart = (inputType: string) => {
+        const draft = read();
+        if (!draft || composing || input.readOnly || input.matches(":disabled")) { return false; }
+        const {parts, shown, starts, separator, suffix} = draft;
+        const index = partAtCursor(starts);
+        if ((!hasSelection() && input.selectionEnd > starts[index] + shown[index].length) ||
+            input.selectionStart > starts[index] + shown[index].length) { return false; }
+        const changed = !!parts[index];
+        parts[index] = "";
+        compactTimeDrafts.delete(input);
+        write(parts, index, separator, suffix);
+        select(parts, index, "replace");
+        if (changed) { emit(undefined, inputType); }
+        return true;
+    };
+    const afterYear = () => !time && hasSelection() && editing.index === 1 && editing.mode === "replace";
+    const enterDateSeparator = ([year, month, day]: string[], separator: string) => {
+        // 显式分隔符切回文本输入，交给宿主校验完整日期；已有的月日可继续替换。
+        const prefix = year + separator;
+        const remainder = separator === "年" ? month + (day ? "月" + day + "日" : "") :
+            month + (day ? separator + day : "");
+        setDateInputDraft(input, prefix + remainder);
+        input.setSelectionRange(prefix.length, input.value.length);
+        editing = undefined;
+        emit(separator);
+    };
+    const beforeInput = (event: InputEvent) => {
+        if (!event.cancelable || event.isComposing) { return; }
+        if (event.inputType === "insertFromPaste") {
+            segmentDrafts.delete(input);
+            compactTimeDrafts.delete(input);
+            return;
+        }
+        if (event.inputType === "deleteContentBackward" || event.inputType === "deleteContentForward") {
+            if (clearPart(event.inputType)) { event.preventDefault(); }
+            return;
+        }
+        if (event.inputType !== "insertText") { return; }
+        if (/^[0-9]$/.test(event.data || "") && editDigit(event.data)) {
+            event.preventDefault();
+        } else if (afterYear() && /^[/.年]$/.test(event.data)) {
+            event.preventDefault();
+            enterDateSeparator(read().parts, event.data);
+        } else if (hasSelection() && editing.mode === "replace" && event.data === (time ? ":" : "-")) {
+            editing.digits = undefined;
+            event.preventDefault();
+        } else if (!time && event.data === "-" && hasSelection() && editing.index === 1 && editing.mode === "append") {
+            const {parts, separator, suffix} = read();
+            parts[1] = parts[1].padStart(2, "0");
+            write(parts, 2, separator, suffix);
+            select(parts, 2, "replace");
+            event.preventDefault();
+            emit("-");
+        } else if (time && event.data === ":" && hasSelection() && editing.index === 1 && editing.mode === "finished") {
+            // 分钟输完后仍处于选中状态，显式输入冒号从秒开始编辑。
+            input.setRangeText(":", editing.end, input.value.length, "end");
+            editing = undefined;
+            event.preventDefault();
+            emit(":");
+        }
+    };
+    const key = (event: KeyboardEvent) => {
+        const tab = event.key === "Tab";
+        if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || composing || input.type !== "text" ||
+            input.readOnly || input.matches(":disabled") || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey && !tab) { return; }
+        if (!tab && !/^Arrow(Up|Down|Left|Right)$/.test(event.key)) { return; }
+        const draft = read();
+        if (!draft) { return; }
+        const {parts, shown, starts, max, separator, suffix} = draft;
+        const index = partAtCursor(starts);
+        const end = starts[index] + shown[index].length;
+        if (!hasSelection() && input.selectionEnd > end) { return; }
+        if (tab || event.key === "ArrowLeft" || event.key === "ArrowRight") {
+            const forwards = tab ? !event.shiftKey : event.key === "ArrowRight";
+            const next = index + (forwards ? 1 : -1);
+            if (next >= 0 && next < parts.length) {
+                event.preventDefault();
+                select(parts, next, "selected");
+            } else if (focusAdjacent(forwards) || !tab) {
+                event.preventDefault();
+            }
+            return;
+        }
+        const step = event.key === "ArrowUp" ? 1 : -1;
+        compactTimeDrafts.delete(input);
+        if (time) {
+            parts[index] = String((Number(parts[index]) + step + max[index] + 1) % (max[index] + 1)).padStart(2, "0");
+            write(parts, index, separator, suffix);
+        } else {
+            const date = parseDate(parts.map((part, i) => part.padStart(i === 0 ? 4 : 2, "0")).join(separator));
+            if (date) {
+                const next = index === 2 ? addDays(date, step) : addMonths(date, step * (index === 0 ? 12 : 1));
+                const bound = parseDate((step > 0 ? input.max : input.min).split(/[T ]/, 1)[0]);
+                if (bound && step * (dateToDays(next) - dateToDays(bound)) > 0) {
+                    event.preventDefault();
+                    return;
+                }
+                setDateInputDraft(input, formatDate(next));
+            } else {
+                const [year, month] = parts.map(Number);
+                const limit = index === 2 && year > 0 && month > 0 && month <= 12 ? daysInMonth(year, month) : max[index];
+                const value = parts[index] ? Number(parts[index]) : step > 0 ? 0 : 1;
+                parts[index] = String((value - 1 + step + limit) % limit + 1).padStart(index === 0 ? 4 : 2, "0");
+                write(parts, index, separator, suffix);
+            }
+        }
+        event.preventDefault();
+        select(read().parts, index, "selected");
+        emit();
+    };
+    const focus = (event: FocusEvent) => {
+        // 点击时由浏览器计算光标位置，再按点击位置选择分段。
+        if (pointerFocus) { return; }
+        const previous = event.relatedTarget as Node;
+        const followed = !!previous && !!(input.compareDocumentPosition(previous) & Node.DOCUMENT_POSITION_FOLLOWING);
+        focusPart(followed);
+    };
+    const click = (event: MouseEvent) => {
+        pointerFocus = false;
+        editing = undefined;
+        if (event.detail > 1 || input.readOnly || input.matches(":disabled")) { return; }
+        const draft = read();
+        if (!draft) { return; }
+        const {parts, shown, starts} = draft;
+        const index = partAtCursor(starts);
+        if (input.selectionEnd <= starts[index] + shown[index].length) { select(parts, index, "selected"); }
+    };
+    const reset = () => { editing = undefined; pointerFocus = false; };
+    const pointerDown = () => { editing = undefined; pointerFocus = true; };
+    const startComposition = () => {
+        compositionDateParts = afterYear() ? read().parts : undefined;
+        composing = true;
+        reset();
+    };
+    const endComposition = (event: CompositionEvent) => {
+        composing = false;
+        if (compositionDateParts && /^[/.年]$/.test(event.data)) { enterDateSeparator(compositionDateParts, event.data); }
+        compositionDateParts = undefined;
+    };
+    input.addEventListener("beforeinput", beforeInput);
+    input.addEventListener("keydown", key);
+    input.addEventListener("pointerdown", pointerDown);
+    input.addEventListener("pointercancel", reset);
+    input.addEventListener("focus", focus);
+    input.addEventListener("click", click);
+    input.addEventListener("blur", reset);
+    input.addEventListener("compositionstart", startComposition);
+    input.addEventListener("compositionend", endComposition);
+    return () => {
+        input.removeEventListener("beforeinput", beforeInput);
+        input.removeEventListener("keydown", key);
+        input.removeEventListener("pointerdown", pointerDown);
+        input.removeEventListener("pointercancel", reset);
+        input.removeEventListener("focus", focus);
+        input.removeEventListener("click", click);
+        input.removeEventListener("blur", reset);
+        input.removeEventListener("compositionstart", startComposition);
+        input.removeEventListener("compositionend", endComposition);
+        setDateInputDraft(input, getDateInputDraft(input));
+        segmentFocus.delete(input);
+        if (originalInputMode === null) { input.removeAttribute("inputmode"); }
+        else { input.setAttribute("inputmode", originalInputMode); }
+    };
+};
+
+export const createDateField = (host: HTMLElement, options: IDateConstraints & {
+    value: string;
+    locale?: string;
+    initialBadInput?: boolean;
+    languages: Record<string, string>;
+    onStateChange?: () => void;
+    onSelect?: () => void;
+    onConfirmDay?: () => void;
+    onChange?: (kind: "input" | "change" | "select" | "clear") => void;
+    hideFields?: boolean;
+    hideClear?: boolean;
+}) => {
+    const doc = host.ownerDocument;
+    const lang = options.languages;
+    const touch = doc.getElementById("sidebar") ? "--touch" : "";
+    let disposed = false;
+    let badInput = !!options.initialBadInput;
+    let locale: string;
+    try { locale = new Intl.Locale(options.locale || doc.documentElement.lang || doc.defaultView.navigator.language).toString(); }
+    catch { locale = "en"; }
+    const localeInfo = new Intl.Locale(locale);
+    const weekStart = 1;
+    const monthFormatter = new Intl.DateTimeFormat(locale, {month: "long", calendar: "gregory", timeZone: "UTC"});
+    const shortMonthFormatter = new Intl.DateTimeFormat(locale, {month: "short", calendar: "gregory", timeZone: "UTC"});
+    const weekdayFormatter = new Intl.DateTimeFormat(locale, {weekday: "short", timeZone: "UTC"});
+    const narrowWeekdayFormatter = new Intl.DateTimeFormat(locale, {weekday: "narrow", timeZone: "UTC"});
+    const fullWeekdayFormatter = new Intl.DateTimeFormat(locale, {weekday: "long", timeZone: "UTC"});
+    const dateFormatter = new Intl.DateTimeFormat(locale, {dateStyle: "full", calendar: "gregory", timeZone: "UTC"});
+    const headingFormatter = new Intl.DateTimeFormat(locale, {month: "long", year: "numeric", calendar: "gregory", timeZone: "UTC"});
+    const numberFormatter = new Intl.NumberFormat(locale, {useGrouping: false});
+    const labelDate = (date: ICivilDate) => {
+        const time = dateToDays(date) * 86400000;
+        return Math.abs(time) <= 8640000000000000 ? dateFormatter.format(time) : formatDate(date);
+    };
+    const root = doc.createElement("div");
+    root.className = "date-picker";
+    if (Array.from({length: 7}, (_, day) => weekdayFormatter.format(Date.UTC(2024, 0, 7 + day)))
+        .some(label => Array.from(label).length > 3)) {
+        root.classList.add("date-picker--narrow-weekdays");
+    }
+    const fields = doc.createElement("div");
+    fields.className = "date-picker__fields";
+    const composing = new Set<HTMLInputElement>();
+    const error = doc.createElement("div");
+    error.className = "ft__error";
+    error.id = "date-picker-error-" + Math.random().toString(36).substring(2);
+    error.setAttribute("role", "status");
+    const createInput = (label: string, placeholder: string) => {
+        const wrapper = doc.createElement("label");
+        wrapper.className = "date-picker__field" + (options.type === "date" ? " date-picker__field--date-only" : "");
+        const text = doc.createElement("span");
+        text.textContent = label;
+        const input = doc.createElement("input");
+        input.type = "text";
+        input.className = "b3-text-field" + (touch ? " b3-text-field" + touch : "");
+        input.placeholder = placeholder;
+        input.dir = "ltr";
+        input.autocomplete = "off";
+        input.spellcheck = false;
+        input.setAttribute("aria-describedby", error.id);
+        wrapper.append(text, input);
+        fields.append(wrapper);
+        return input;
+    };
+    const dateInput = options.type === "time" ? undefined : createInput(lang.date, "YYYY-MM-DD");
+    if (dateInput) {
+        dateInput.min = options.min || "";
+        dateInput.max = options.max || "";
+    }
+    const timeInput = options.type === "date" ? undefined : createInput(lang.datePickerTime, "HH:mm[:ss[.SSS]]");
+    const inputs = [dateInput, timeInput].filter((input): input is HTMLInputElement => !!input);
+    const releaseSegments = options.hideFields || options.type === "time" ? [] : inputs.map(input =>
+        bindDateSegments(input, input === timeInput, () => input === dateInput ? timeInput : dateInput));
+    const probe = doc.createElement("input");
+    probe.type = options.type;
+    probe.min = options.min || "";
+    probe.max = options.max || "";
+    probe.step = options.step || "";
+    probe.required = !!options.required;
+    probe.setAttribute("value", options.stepBase || "");
+    const readValue = () => {
+        if (options.type === "time") { return getTimeInputValue(timeInput); }
+        const date = getDateInputDraft(dateInput);
+        if (options.type === "date") { return date; }
+        const time = getTimeInputValue(timeInput);
+        return date || time ? `${date}T${time}` : "";
+    };
+    const setValue = (value: string) => {
+        if (dateInput) { setDateInputDraft(dateInput, value.split("T")[0]); }
+        if (timeInput) { setDateInputDraft(timeInput, options.type === "time" ? value : value.split("T")[1] || ""); }
+    };
+    setValue(options.value);
+    const validate = () => {
+        const value = readValue();
+        probe.value = value;
+        return !disposed && !badInput && !composing.size && !yearInput.isComposing() && validateDateValue(value, options) === "valid" &&
+            (value === "" || probe.value !== "") && probe.validity.valid;
+    };
+    const notify = (showError = false) => {
+        const valid = validate();
+        if (showError || error.textContent) {
+            error.textContent = valid ? "" : probe.validationMessage || lang.invalid;
+        }
+        inputs.forEach(input => input.setAttribute("aria-invalid", String(!valid)));
+        options.onStateChange?.();
+    };
+    let focusDate = parseDate(options.value.split("T")[0]) || localToday();
+    const minDate = parseDate((options.min || "").split(/[T ]/)[0]);
+    const maxDate = parseDate((options.max || "").split(/[T ]/)[0]);
+    if (minDate && dateToDays(focusDate) < dateToDays(minDate)) { focusDate = minDate; }
+    if (maxDate && dateToDays(focusDate) > dateToDays(maxDate)) { focusDate = maxDate; }
+    let month = {...focusDate, day: 1};
+    let settledMonth = {...month};
+    let settledFocusDate = focusDate;
+    const focusInMonth = (target: ICivilDate) => {
+        const reference = parseDate(getDateInputDraft(dateInput)) || localToday();
+        return addMonths({...target, day: reference.day}, 0);
+    };
+    const toolbar = doc.createElement("div");
+    toolbar.className = "date-picker__navigation";
+    const makeButton = (label: string, className = "b3-button b3-button--cancel") => {
+        const button = doc.createElement("button");
+        button.type = "button";
+        button.className = className;
+        button.textContent = label;
+        return button;
+    };
+    const previous = makeButton(lang.previous, "block__icon block__icon--show");
+    previous.setAttribute("aria-label", lang.previous);
+    previous.innerHTML = '<svg><use xlink:href="#iconLeft"></use></svg>';
+    const next = makeButton(lang.next, "block__icon block__icon--show");
+    next.setAttribute("aria-label", lang.next);
+    next.innerHTML = '<svg><use xlink:href="#iconRight"></use></svg>';
+    const monthHeading = doc.createElement("div");
+    monthHeading.className = "date-picker__month-heading";
+    const monthToggle = makeButton("");
+    monthToggle.classList.add("date-picker__month-toggle");
+    monthToggle.setAttribute("aria-expanded", "false");
+    const monthLabel = doc.createElement("span");
+    monthToggle.append(monthLabel);
+    const months = doc.createElement("div");
+    months.className = "date-picker__months fn__none";
+    months.id = "date-picker-month-" + Math.random().toString(36).substring(2);
+    months.setAttribute("role", "group");
+    months.setAttribute("aria-label", lang.month);
+    const monthButtons = Array.from({length: 12}, (_, index) => {
+        const timestamp = Date.UTC(2024, index, 1);
+        const button = makeButton("");
+        const label = doc.createElement("span");
+        label.textContent = shortMonthFormatter.format(timestamp);
+        button.append(label);
+        button.title = monthFormatter.format(timestamp);
+        button.setAttribute("aria-label", button.title);
+        button.dataset.month = String(index + 1);
+        button.addEventListener("click", () => {
+            if (!yearInput.isComposing()) { closeMonthEditor("day", index + 1); }
+        });
+        return button;
+    });
+    months.append(...monthButtons);
+    const focusMonthButton = (index: number) => {
+        monthButtons.forEach((button, i) => { button.tabIndex = i === index ? 0 : -1; });
+        monthButtons[index].focus({preventScroll: true});
+    };
+    months.addEventListener("keydown", event => {
+        const index = monthButtons.indexOf(event.target as HTMLButtonElement);
+        if (index === -1 || event.isComposing || yearInput.isComposing()) { return; }
+        const rtl = doc.defaultView.getComputedStyle(months).direction === "rtl";
+        const last = month.year === 275760 ? 8 : 11;
+        let target: number;
+        if (event.key === "ArrowLeft") { target = index + (rtl ? 1 : -1); }
+        else if (event.key === "ArrowRight") { target = index + (rtl ? -1 : 1); }
+        else if (event.key === "ArrowUp") { target = index - 4; }
+        else if (event.key === "ArrowDown") { target = index + 4; }
+        else if (event.key === "Home") { target = 0; }
+        else if (event.key === "End") { target = last; }
+        else { return; }
+        event.preventDefault();
+        event.stopPropagation();
+        if (target >= 0 && target <= last) { focusMonthButton(target); }
+    });
+    const year = doc.createElement("input");
+    year.className = "date-picker__year fn__none b3-text-field" + (touch ? " b3-text-field" + touch : "");
+    year.id = months.id + "-year";
+    year.setAttribute("aria-label", lang.year);
+    monthToggle.setAttribute("aria-controls", `${months.id} ${year.id}`);
+    const yearFirst = headingFormatter.formatToParts(0).find(part => part.type === "year" || part.type === "month")?.type === "year";
+    monthHeading.append(...(yearFirst ? [year, monthToggle] : [monthToggle, year]));
+    const yearInput = createYearInputController(year, () => settledMonth.year);
+    year.addEventListener("focus", () => year.select());
+    year.addEventListener("input", () => previewYear());
+    year.addEventListener("compositionstart", () => notify());
+    year.addEventListener("compositionend", () => { previewYear(); notify(); });
+    toolbar.append(monthHeading, previous, next);
+    const calendar = doc.createElement("table");
+    calendar.className = "date-picker__calendar";
+    calendar.dir = "ltr";
+    calendar.setAttribute("role", "grid");
+    const caption = doc.createElement("caption");
+    caption.className = "date-picker__heading";
+    caption.setAttribute("aria-live", "polite");
+    calendar.append(caption);
+    const heading = calendar.createTHead().insertRow();
+    for (let i = 0; i < 7; i++) {
+        const cell = doc.createElement("th");
+        cell.className = "ft__on-surface ft__smaller";
+        cell.scope = "col";
+        const day = Date.UTC(2024, 0, 7 + (weekStart + i) % 7);
+        cell.setAttribute("aria-label", fullWeekdayFormatter.format(day));
+        cell.title = fullWeekdayFormatter.format(day);
+        const short = doc.createElement("span");
+        short.className = "date-picker__weekday-short";
+        short.textContent = localeInfo.language === "zh" ? narrowWeekdayFormatter.format(day) : weekdayFormatter.format(day);
+        short.setAttribute("aria-hidden", "true");
+        const narrow = doc.createElement("span");
+        narrow.className = "date-picker__weekday-narrow";
+        narrow.textContent = narrowWeekdayFormatter.format(day);
+        narrow.setAttribute("aria-hidden", "true");
+        cell.append(short, narrow);
+        heading.append(cell);
+    }
+    const body = calendar.createTBody();
+    const monthEditorOpen = () => monthToggle.getAttribute("aria-expanded") === "true";
+    const insideMonthEditor = (element: Element) => element === year || months.contains(element);
+    const hasMonthEditorFocus = () => monthEditorOpen() && insideMonthEditor(doc.activeElement);
+    const renderMonthHeading = () => {
+        monthLabel.textContent = monthEditorOpen() ? shortMonthFormatter.format(dateToDays(month) * 86400000) : caption.textContent;
+        monthToggle.title = caption.textContent;
+        monthToggle.setAttribute("aria-label", caption.textContent);
+    };
+    const setMonthEditorOpen = (open: boolean) => {
+        monthToggle.setAttribute("aria-expanded", String(open));
+        year.classList.toggle("fn__none", !open);
+        months.classList.toggle("fn__none", !open);
+        if (!open) { monthButtons.forEach(button => { button.tabIndex = -1; }); }
+        renderMonthHeading();
+    };
+    const candidate = (date: ICivilDate) => candidateForDay(date, options, timeInput && getTimeInputValue(timeInput) || "00:00");
+    const selectDay = (date: ICivilDate, confirm = false, keepMonth = false) => {
+        if (disposed || composing.size || yearInput.isComposing()) { return; }
+        const value = candidate(date);
+        if (value === undefined) { return; }
+        badInput = false;
+        setValue(value);
+        focusDate = date;
+        if (!keepMonth) { month = {...date, day: 1}; }
+        render(true);
+        notify();
+        options.onChange?.("select");
+        if (confirm) { options.onConfirmDay(); }
+        else { options.onSelect?.(); }
+    };
+    let lastClickedDay: string;
+    const render = (focus = false, preserveYearDraft = false) => {
+        if (!dateInput || disposed) { return; }
+        if (!preserveYearDraft) {
+            settledMonth = {...month};
+            settledFocusDate = focusDate;
+            yearInput.setValue(month.year);
+        }
+        caption.textContent = headingFormatter.format(dateToDays(month) * 86400000);
+        renderMonthHeading();
+        monthButtons.forEach((button, index) => {
+            const selected = index + 1 === month.month;
+            button.classList.toggle("b3-button--cancel", !selected);
+            button.setAttribute("aria-pressed", String(selected));
+            button.tabIndex = selected && monthEditorOpen() ? 0 : -1;
+            button.disabled = month.year === 275760 && index >= 9;
+        });
+        const rtl = doc.defaultView.getComputedStyle(root).direction === "rtl";
+        previous.querySelector("use").setAttributeNS("http://www.w3.org/1999/xlink", "xlink:href", rtl ? "#iconRight" : "#iconLeft");
+        next.querySelector("use").setAttributeNS("http://www.w3.org/1999/xlink", "xlink:href", rtl ? "#iconLeft" : "#iconRight");
+        calendar.setAttribute("aria-label", caption.textContent);
+        previous.disabled = month.year === 1 && month.month === 1;
+        next.disabled = month.year === 275760 && month.month >= 9;
+        const start = dateToDays(month) - ((weekday(month) - weekStart + 7) % 7);
+        const selectedDate = parseDate(getDateInputDraft(dateInput));
+        const selectedValue = selectedDate && formatDate(selectedDate);
+        body.replaceChildren();
+        let tabStop: HTMLButtonElement;
+        let fallback: HTMLButtonElement;
+        for (let row = 0; row < 6; row++) {
+            const tr = body.insertRow();
+            for (let col = 0; col < 7; col++) {
+                const cell = tr.insertCell();
+                const serial = start + row * 7 + col;
+                if (serial < dateToDays({year: 1, month: 1, day: 1}) || serial > dateToDays({year: 275760, month: 9, day: 13})) { continue; }
+                const date = daysToDate(serial);
+                const value = formatDate(date);
+                const selected = value === selectedValue;
+                const today = value === formatDate(localToday());
+                cell.setAttribute("aria-selected", String(selected));
+                const button = makeButton(numberFormatter.format(date.day), "b3-button" + (selected ? "" : today ? " b3-button--outline" : " b3-button--cancel") +
+                    (date.month !== month.month ? " ft__secondary" : ""));
+                button.dataset.date = value;
+                button.setAttribute("aria-label", labelDate(date));
+                if (today) { button.setAttribute("aria-current", "date"); }
+                button.setAttribute("aria-disabled", String(candidate(date) === undefined));
+                button.tabIndex = -1;
+                if (value === formatDate(focusDate)) { tabStop = button; }
+                if (!fallback || selected) { fallback = button; }
+                button.addEventListener("click", event => {
+                    // 首次点击会重建日期格，用浏览器的连击次数和日期识别同一天的第二击。
+                    const confirm = !!options.onConfirmDay && event.detail === 2 && lastClickedDay === value;
+                    lastClickedDay = event.detail === 1 ? value : undefined;
+                    selectDay(date, confirm, !!options.onConfirmDay && event.detail > 0);
+                });
+                button.addEventListener("keydown", event => {
+                    if (event.key === "Enter" && options.onConfirmDay) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        if (!event.repeat && !event.isComposing && event.keyCode !== 229) { selectDay(date, true); }
+                        return;
+                    }
+                    if (yearInput.isComposing() || composing.size) { return; }
+                    let target: ICivilDate;
+                    if (event.key === "ArrowLeft") { target = addDays(date, -1); }
+                    else if (event.key === "ArrowRight") { target = addDays(date, 1); }
+                    else if (event.key === "ArrowUp") { target = addDays(date, -7); }
+                    else if (event.key === "ArrowDown") { target = addDays(date, 7); }
+                    else if (event.key === "Home") { target = addDays(date, -((weekday(date) - weekStart + 7) % 7)); }
+                    else if (event.key === "End") { target = addDays(date, 6 - ((weekday(date) - weekStart + 7) % 7)); }
+                    else if (event.key === "PageUp") { target = addMonths(date, event.shiftKey ? -12 : -1); }
+                    else if (event.key === "PageDown") { target = addMonths(date, event.shiftKey ? 12 : 1); }
+                    if (!target) { return; }
+                    event.preventDefault();
+                    event.stopPropagation();
+                    focusDate = target;
+                    month = {...target, day: 1};
+                    render(true);
+                });
+                cell.append(button);
+            }
+        }
+        const target = tabStop || fallback;
+        if (target) {
+            target.tabIndex = 0;
+            if (focus) { target.focus({preventScroll: true}); }
+        } else if (focus) { monthToggle.focus({preventScroll: true}); }
+    };
+    const previewYear = () => {
+        if (yearInput.isComposing()) { return; }
+        const draft = Number(year.value);
+        const valid = /^[0-9]+$/.test(year.value) && Number.isInteger(draft) && draft >= 1 && draft <= 275760;
+        const preview = valid ? {year: draft, month: draft === 275760 ? Math.min(9, settledMonth.month) : settledMonth.month, day: 1} :
+            {...settledMonth};
+        if (month.year === preview.year && month.month === preview.month) { return; }
+        month = preview;
+        focusDate = valid ? focusInMonth(month) : settledFocusDate;
+        render(false, true);
+    };
+    previous.addEventListener("click", () => {
+        if (yearInput.isComposing()) { return; }
+        navigate();
+        month = addMonths(month, -1); focusDate = focusInMonth(month); render();
+    });
+    next.addEventListener("click", () => {
+        if (yearInput.isComposing()) { return; }
+        navigate();
+        month = addMonths(month, 1); focusDate = focusInMonth(month); render();
+    });
+    const navigate = (selectedMonth?: number) => {
+        if (yearInput.isComposing()) { return; }
+        const committedYear = yearInput.commit();
+        const nextYear = committedYear ?? settledMonth.year;
+        const requestedMonth = selectedMonth ?? (committedYear === undefined ? settledMonth.month : month.month);
+        const nextMonth = nextYear === 275760 ? Math.min(9, requestedMonth) : requestedMonth;
+        const target = {year: nextYear, month: nextMonth, day: 1};
+        if (month.year === nextYear && month.month === nextMonth && selectedMonth === undefined) {
+            settledMonth = target;
+            settledFocusDate = focusDate;
+            return;
+        }
+        month = target;
+        focusDate = committedYear === undefined && selectedMonth === undefined ? settledFocusDate : focusInMonth(target);
+        render();
+    };
+    year.addEventListener("change", () => navigate());
+    year.addEventListener("blur", () => navigate());
+    const closeMonthEditor = (focus?: "title" | "day", selectedMonth?: number) => {
+        if (yearInput.isComposing()) { return; }
+        navigate(selectedMonth);
+        setMonthEditorOpen(false);
+        if (focus === "title") { monthToggle.focus({preventScroll: true}); }
+        if (focus === "day") { focusTarget().focus({preventScroll: true}); }
+    };
+    const cancelMonthEdit = () => {
+        if (yearInput.isComposing() || !monthEditorOpen()) { return false; }
+        month = {...settledMonth};
+        focusDate = settledFocusDate;
+        render();
+        setMonthEditorOpen(false);
+        monthToggle.focus({preventScroll: true});
+        return true;
+    };
+    monthToggle.addEventListener("click", () => {
+        if (monthEditorOpen()) { closeMonthEditor("title"); return; }
+        setMonthEditorOpen(true);
+        focusMonthButton(month.month - 1);
+    });
+    root.addEventListener("focusout", event => {
+        const next = event.relatedTarget as Element;
+        if (monthEditorOpen() && insideMonthEditor(event.target as Element) && next && !insideMonthEditor(next) &&
+            !toolbar.contains(next) && !next.closest(".b3-menu")) { closeMonthEditor(); }
+    });
+    root.addEventListener("pointerdown", event => {
+        // 按钮完成点击后再转移焦点，避免失焦收起编辑区使鼠标落到另一行日期。
+        if (hasMonthEditorFocus() && (event.target as Element).closest("button")) { event.preventDefault(); }
+    });
+    year.addEventListener("keydown", event => {
+        if (event.key === "Enter" && !yearInput.isComposing() && !event.isComposing && event.keyCode !== 229) {
+            event.preventDefault(); event.stopPropagation();
+            closeMonthEditor("title");
+        }
+    });
+    inputs.forEach(input => {
+        if (options.type === "datetime-local") {
+            input.addEventListener("paste", event => {
+                const text = event.clipboardData?.getData("text/plain").trim();
+                if (!text || !/^\d{4,}-\d{2}-\d{2}[T \t]+\d/.test(text) || composing.size) { return; }
+                event.preventDefault();
+                const value = text.replace(/[ \t]+/, "T");
+                if (validateDateValue(value, options) !== "valid") { return; }
+                setValue(value);
+                input.dispatchEvent(new doc.defaultView.InputEvent("input", {bubbles: true, data: text, inputType: "insertFromPaste"}));
+            });
+        }
+        input.addEventListener("change", () => options.onChange?.("change"));
+        input.addEventListener("compositionstart", () => { composing.add(input); notify(); });
+        input.addEventListener("compositionend", () => { composing.delete(input); badInput = false; notify(true); render(); options.onChange?.("input"); });
+        input.addEventListener("input", () => {
+            if (composing.has(input)) { return; }
+            badInput = false;
+            const date = dateInput && parseDate(getDateInputDraft(dateInput));
+            if (date) { focusDate = date; month = {...date, day: 1}; }
+            render();
+            notify(true);
+            options.onChange?.("input");
+        });
+    });
+    timeInput?.addEventListener("blur", () => {
+        if (disposed || composing.has(timeInput)) { return; }
+        commitTimeInput(timeInput);
+        notify();
+    });
+    const shortcuts = doc.createElement("div");
+    shortcuts.className = "date-picker__shortcuts";
+    const today = makeButton(lang.calendarToday);
+    today.disabled = !dateInput || candidate(localToday()) === undefined;
+    today.addEventListener("click", () => selectDay(localToday()));
+    const clear = makeButton(lang.clear);
+    clear.disabled = !!options.required;
+    clear.addEventListener("click", () => {
+        if (composing.size || disposed || yearInput.isComposing()) { return; }
+        badInput = false;
+        setValue(""); render(); notify();
+        clear.focus({preventScroll: true});
+        options.onChange?.("clear");
+        options.onSelect?.();
+    });
+    if (dateInput) { toolbar.insertBefore(today, previous); }
+    shortcuts.append(clear);
+    if (!options.hideFields) { root.append(fields); }
+    if (dateInput) { root.append(toolbar, months, calendar); }
+    if (!options.hideClear) { root.append(shortcuts); }
+    root.append(error);
+    host.append(root);
+    render();
+    notify();
+    const focusTarget = () => calendar.querySelector<HTMLButtonElement>('button[tabindex="0"]') || inputs[0];
+    return {
+        element: root,
+        clearButton: clear,
+        draft: readValue,
+        cancelMonthEdit,
+        hasMonthEditorFocus,
+        isComposing: () => composing.size > 0 || yearInput.isComposing(),
+        validate,
+        commit: (): string | undefined => {
+            if (yearInput.isComposing()) { return; }
+            if (!validate()) { notify(true); (Array.from(composing)[0] || inputs.find(input => !input.value) || inputs[0]).focus(); return; }
+            if (timeInput) { commitTimeInput(timeInput); }
+            return probe.value;
+        },
+        focusTarget,
+        focus: () => focusTarget().focus({preventScroll: true}),
+        destroy: () => { disposed = true; releaseSegments.forEach(release => release()); yearInput.destroy(); root.remove(); },
+    };
+};

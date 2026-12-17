@@ -8,6 +8,9 @@ import {saveSettings, settings, Settings} from "./config";
 import {bindSync, syncSection} from "./sync";
 import {tellTheme} from "./desktop";
 
+// The AGPL asks that people using this over a network can get its source.
+const sourceURL = "https://github.com/makaixindalao/happy-note";
+
 export const applyAppearance = async () => {
     await loadAssets(window.siyuan.config.appearance);
     await setInlineStyle();
@@ -52,6 +55,9 @@ ${syncSection}
 <div class="setting"><input class="b3-text-field fn__flex-1" data-import placeholder="例如 D:\\SiYuan"><span class="fn__space"></span><button class="b3-button b3-button--outline" data-run>导入</button></div>
 <div class="import-result"></div>
 <div class="setting fn__none" data-logout><div>这个浏览器已经登录，30 天不使用会自动退出</div><span class="fn__flex-1"></span><button class="b3-button b3-button--cancel">退出登录</button></div>
+<h3>关于</h3>
+<div class="setting"><div><div>源码</div><div class="b3-label__text">Happy Note 是开源软件，编辑器来自<a href="https://github.com/siyuan-note/siyuan" target="_blank" rel="noopener">思源笔记</a>，按 <a href="https://www.gnu.org/licenses/agpl-3.0.html" target="_blank" rel="noopener">AGPL-3.0</a> 许可证发布</div></div>
+<span class="fn__space"></span><span class="fn__flex-1"></span><a class="b3-button b3-button--outline" href="${sourceURL}" target="_blank" rel="noopener">查看源码</a></div>
 </div>`,
     });
     const root = dialog.element;

@@ -263,6 +263,10 @@ git push origin v0.2.0
 
 想先试构建、不发布：在 Actions → Release 里点 Run workflow，压缩包会保存为这次运行的附件。一键安装脚本按文件名下载压缩包，不要改名。
 
+## 友情链接
+
+- [LINUX DO](https://linux.do)：Happy Note 在这里发布，欢迎来社区交流、反馈问题
+
 ## 许可证
 
 编辑器来自 [思源笔记](https://github.com/siyuan-note/siyuan)，同步用的 dejavu 也是 AGPL-3.0，所以整个项目使用 AGPL-3.0。源码在 <https://github.com/makaixindalao/happy-note>，设置 → 关于里也有链接。

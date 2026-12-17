@@ -5,12 +5,18 @@
 
 精简的笔记软件：用思源笔记的编辑器、快捷键和 `.sy` 存储格式，内核重写，只保留写笔记、搜索和同步。
 
+![Happy Note 的编辑器](https://raw.githubusercontent.com/makaixindalao/happy-note/main/docs/screenshots/01-editor.png)
+
 - **思源的编辑体验**：编辑器、快捷键和文件格式都和思源一样，已有的思源笔记可以直接导入
 - **本地优先**：笔记就是一个文件夹里的文件，断网照常写，备份 `data/` 文件夹就够了
 - **多种同步**：自建 Happy Note 服务器、SSH / SFTP、WebDAV、S3；后三种先用同步密码加密再上传
 - **浏览器访问**：部署到服务器后，任何设备打开浏览器就能写，和电脑上的自动互相同步
 - **轻量**：Windows 上用系统自带的 WebView2 显示窗口；服务器上只有一个程序和一个 `web` 文件夹
 - **多平台**：Windows（x64 / x86 / ARM64）、Linux（x86_64 / arm64）、macOS（Intel / Apple 芯片）
+
+| 深色主题 | 搜索（`Ctrl+P`） | 同步设置 |
+| --- | --- | --- |
+| ![深色主题](https://raw.githubusercontent.com/makaixindalao/happy-note/main/docs/screenshots/02-dark.png) | ![搜索](https://raw.githubusercontent.com/makaixindalao/happy-note/main/docs/screenshots/03-search.png) | ![同步设置](https://raw.githubusercontent.com/makaixindalao/happy-note/main/docs/screenshots/04-sync.png) |
 
 ## 安装
 
